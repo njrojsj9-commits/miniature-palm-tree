@@ -126,11 +126,6 @@ function MainApp() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<string>('dashboard');
 
-  // Demo login modal state
-  const [showDemoModal, setShowDemoModal] = useState(false);
-  const [demoRole, setDemoRole] = useState('1532855006393405592');
-  const [demoName, setDemoName] = useState('مدير النظام');
-
   // Data states
   const [activeAttendance, setActiveAttendance] = useState<any>(null);
   const [leaderboard, setLeaderboard] = useState<any[]>([]);
@@ -282,6 +277,8 @@ function MainApp() {
         const data = await res.json();
         setUser(data.user);
         await fetchData(data.user);
+      } else {
+        setUser(null);
       }
     } catch (e) {
       console.error(e);
@@ -293,36 +290,18 @@ function MainApp() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const err = params.get('error');
-    if (err) {
-      let errText = 'حدث خطأ أثناء تسجيل الدخول عبر Discord';
-      if (err === 'token_failed') errText = 'فشل التحقق من رمز المصادقة (Token). تأكد من صحة Client Secret و Redirect URI في إعدادات ديسكورد';
-      if (err === 'auth_exception') errText = 'حدث استثناء أثناء الاتصال بخوادم Discord';
-      if (err === 'no_code') errText = 'لم يتم استقبال رمز التوثيق (code) من Discord';
+    const customMsg = params.get('message');
+    if (err || customMsg) {
+      let errText = customMsg || 'حدث خطأ أثناء تسجيل الدخول عبر Discord';
+      if (err === 'not_admin') errText = 'انت ليس اداري';
+      else if (err === 'token_failed') errText = 'فشل التحقق من رمز المصادقة (Token). تأكد من صحة Client Secret و Redirect URI في إعدادات ديسكورد';
+      else if (err === 'auth_exception') errText = 'حدث استثناء أثناء الاتصال بخوادم Discord';
+      else if (err === 'no_code') errText = 'لم يتم استقبال رمز التوثيق (code) من Discord';
       showNotification('error', errText);
       window.history.replaceState({}, document.title, window.location.pathname);
     }
     fetchSession();
   }, []);
-
-  const handleDemoLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/auth/demo-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roleKey: demoRole, username: demoName }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setUser(data.user);
-        setShowDemoModal(false);
-        await fetchData(data.user);
-        showNotification('success', 'تم تسجيل الدخول بنجاح');
-      }
-    } catch {
-      showNotification('error', 'فشل تسجيل الدخول');
-    }
-  };
 
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
@@ -782,6 +761,23 @@ function MainApp() {
   if (!user) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 relative overflow-hidden" dir="rtl">
+        {message && (
+          <div
+            className={`fixed top-6 left-6 z-50 px-6 py-3.5 rounded-xl shadow-2xl flex items-center gap-3 border backdrop-blur-md ${
+              message.type === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200'
+                : 'bg-rose-950/95 border-rose-500/50 text-rose-200'
+            }`}
+          >
+            {message.type === 'success' ? (
+              <CheckCircle className="w-5 h-5 text-emerald-400" />
+            ) : (
+              <XCircle className="w-5 h-5 text-rose-400" />
+            )}
+            <span className="font-bold">{message.text}</span>
+          </div>
+        )}
+
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-purple-900/20 via-slate-950/80 to-slate-950 pointer-events-none"></div>
 
         <div className="max-w-md w-full bg-slate-900/80 backdrop-blur-xl border border-purple-500/30 rounded-2xl p-8 shadow-2xl relative z-10 text-center space-y-6">
@@ -794,7 +790,7 @@ function MainApp() {
             <p className="text-purple-300 text-sm font-medium">Respect Master Management Platform</p>
           </div>
 
-          <div className="pt-4 space-y-3">
+          <div className="pt-4">
             <a
               href="/api/auth/discord"
               className="w-full flex items-center justify-center gap-3 bg-[#5865F2] hover:bg-[#4752C4] text-white font-bold py-3.5 px-6 rounded-xl transition duration-200 shadow-lg shadow-[#5865F2]/30"
@@ -802,76 +798,8 @@ function MainApp() {
               <LogIn className="w-5 h-5" />
               <span>تسجيل الدخول عبر Discord</span>
             </a>
-
-            <button
-              onClick={() => setShowDemoModal(true)}
-              className="w-full flex items-center justify-center gap-2 bg-purple-900/40 hover:bg-purple-900/60 border border-purple-500/40 text-purple-200 font-semibold py-3 px-6 rounded-xl transition duration-200"
-            >
-              <User className="w-5 h-5" />
-              <span>تسجيل تجريبي سريع (اختبار الصلاحيات)</span>
-            </button>
           </div>
         </div>
-
-        {showDemoModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="bg-slate-900 border border-purple-500/40 rounded-2xl max-w-md w-full p-6 space-y-6">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xl font-bold text-white">تسجيل دخول تجريبي</h3>
-                <button onClick={() => setShowDemoModal(false)} className="text-slate-400 hover:text-white">
-                  <X className="w-6 h-6" />
-                </button>
-              </div>
-
-              <form onSubmit={handleDemoLogin} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-purple-300 mb-1">اسم المشرف</label>
-                  <input
-                    type="text"
-                    value={demoName}
-                    onChange={(e) => setDemoName(e.target.value)}
-                    className="w-full bg-slate-950 border border-purple-500/30 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-purple-500"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-purple-300 mb-1">اختر الرتبة والصلاحية</label>
-                  <select
-                    value={demoRole}
-                    onChange={(e) => setDemoRole(e.target.value)}
-                    className="w-full bg-slate-950 border border-purple-500/30 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-purple-500"
-                  >
-                    <option value="1532855006393405592">Owner (صلاحيات كاملة + لوقات)</option>
-                    <option value="1556264729817915422">R | Co Owner (صلاحيات كاملة + لوقات)</option>
-                    <option value="1532855015889305734">Founder (إدارة عليا + نقاط)</option>
-                    <option value="1532855017646592131">R | Co Founder (إدارة عليا + نقاط)</option>
-                    <option value="1532855031131406556">مسؤول الادارة | RM (إدارة الإدارة + تقارير + نقاط)</option>
-                    <option value="1532855033446535348">نائب مسؤول الادارة | RM (إدارة الإدارة + تقارير + نقاط)</option>
-                    <option value="1532855036386738417">مشرف الادارة | RM (إدارة الإدارة + تقارير + نقاط)</option>
-                    <option value="1532855055399780393">R | Admin Management (إدارة وسطى)</option>
-                    <option value="1532855065927483432">R | Super Admin (إدارة صغرى)</option>
-                    <option value="1532855021690159276">R | TEAM 1 (الفريق الأول)</option>
-                    <option value="1532855108801531996">مسؤول قسم الرقابة | RM</option>
-                    <option value="1532855114216509622">قسم الرقابة | RM</option>
-                    <option value="1532855264238108882">مسؤول المقابلات الادارية</option>
-                    <option value="1532855154489950269">Ban Team (فريق الباند)</option>
-                    <option value="1532855147087265902">مسوؤل النقل | RM</option>
-                    <option value="1532855124936884274">مسؤول التعويض | RM</option>
-                    <option value="1532855166288793670">مسؤول صانع المحتوى | RM</option>
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-xl transition duration-200 shadow-lg shadow-purple-600/30"
-                >
-                  دخول فوري
-                </button>
-              </form>
-            </div>
-          </div>
-        )}
       </div>
     );
   }
@@ -2791,3 +2719,9 @@ function MainApp() {
     </div>
   );
 }
+```[cite: 4]
+
+### ملاحظة مهمة لظهور التعديل على الموقع المباشر
+بعد رفع `App.tsx` إلى المستودع، تأكد من أن Render ينفّذ `npm run build` ويعمل بـ `NODE_ENV=production` حتى تُبنى النسخة الجديدة من الواجهة وتختفي نافذة الدخول التجريبي وأخطاء الاتصال من المتصفح[cite: 3, 4].
+
+هل واجهت أي خطأ في Console أو Network بعد رفع هذا التحديث؟
