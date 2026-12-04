@@ -43,7 +43,6 @@ app.use(
   })
 );
 
-// Ensure uploads and data directories exist
 const uploadDir = path.join(__dirname, 'uploads');
 const dataDir = path.join(__dirname, 'data');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -66,7 +65,6 @@ const upload = multer({
   limits: { fileSize: 200 * 1024 * 1024 },
 });
 
-// JSON Database file path
 const dbFile = path.join(dataDir, 'db.json');
 
 interface UserData {
@@ -406,20 +404,51 @@ const ROLE_HIERARCHY = [
   '1578056369909530844',
 ];
 
-function determinePrimaryRole(roleIds: string[]): string {
+function resolveAdminRole(roleIds: string[]): string | null {
+  if (!Array.isArray(roleIds) || roleIds.length === 0) {
+    return null;
+  }
   for (const id of ROLE_HIERARCHY) {
-    if (roleIds.includes(id)) {
+    if (roleIds.includes(id) && ROLE_MAPPING[id]) {
       return ROLE_MAPPING[id];
     }
   }
-  return roleIds.length > 0 ? ROLE_MAPPING[roleIds[0]] || 'عضو إداري' : 'عضو إداري';
+  for (const id of roleIds) {
+    if (ROLE_MAPPING[id]) {
+      return ROLE_MAPPING[id];
+    }
+  }
+  return null;
 }
 
-function getAuthenticatedUser(req: express.Request): UserData | null {
+function kickNonAdmin(req: express.Request, res: express.Response) {
+  req.session.destroy(() => {
+    res.clearCookie('rm.sid', { path: '/' });
+    res.clearCookie('connect.sid', { path: '/' });
+    res.redirect('/?error=not_admin&message=' + encodeURIComponent('انت ليس اداري'));
+  });
+}
+
+function getAuthenticatedUser(req: express.Request, res?: express.Response): UserData | null {
   const sessionUser = (req.session as any)?.user as UserData | undefined;
   if (!sessionUser || !sessionUser.id) return null;
+
   const db = getDB();
   const latestUser = db.users[sessionUser.id] || sessionUser;
+  const matchedAdminRole = resolveAdminRole(latestUser.roles || []);
+
+  if (!matchedAdminRole) {
+    if (res) {
+      req.session.destroy(() => {
+        res.clearCookie('rm.sid', { path: '/' });
+        res.clearCookie('connect.sid', { path: '/' });
+        res.status(403).json({ error: 'انت ليس اداري', code: 'NOT_ADMIN' });
+      });
+    }
+    return null;
+  }
+
+  latestUser.primaryRole = matchedAdminRole;
   (req.session as any).user = latestUser;
   return latestUser;
 }
@@ -515,7 +544,19 @@ app.get('/api/auth/discord/callback', async (req, res) => {
     }
 
     const userRoles = Array.from(roleSet);
-    const primaryRole = determinePrimaryRole(userRoles);
+    const matchedRole = resolveAdminRole(userRoles);
+
+    // طرد الشخص فوراً إذا لم يكن لديه أي رول إداري
+    if (!matchedRole) {
+      addLog(
+        String(discordUser.id),
+        discordUser.username || 'مستخدم',
+        'غير إداري',
+        'محاولة دخول مرفوضة',
+        'تم طرد المستخدم لأنه ليس إدارياً'
+      );
+      return kickNonAdmin(req, res);
+    }
 
     const db = getDB();
     const userData: UserData = {
@@ -526,7 +567,7 @@ app.get('/api/auth/discord/callback', async (req, res) => {
         ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png`
         : 'https://cdn.discordapp.com/embed/avatars/0.png',
       roles: userRoles,
-      primaryRole,
+      primaryRole: matchedRole,
       joinedAt: db.users[discordUser.id]?.joinedAt || new Date().toISOString(),
     };
 
@@ -534,7 +575,7 @@ app.get('/api/auth/discord/callback', async (req, res) => {
     saveDB(db);
 
     (req.session as any).user = userData;
-    addLog(userData.id, userData.username, userData.primaryRole, 'تسجيل الدخول', 'تم تسجيل الدخول بنجاح عبر ديسكورد');
+    addLog(userData.id, userData.username, userData.primaryRole, 'تسجيل الدخول', `تم تسجيل الدخول عبر ديسكورد برتبة ${matchedRole}`);
 
     req.session.save((err) => {
       if (err) {
@@ -550,8 +591,12 @@ app.get('/api/auth/discord/callback', async (req, res) => {
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Not authenticated' });
+  const sessionUser = (req.session as any)?.user as UserData | undefined;
+  if (!sessionUser || !sessionUser.id) {
+    return res.status(401).json({ error: 'Not authenticated' });
+  }
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   res.json({ user });
 });
 
@@ -569,8 +614,8 @@ app.post('/api/auth/logout', (req, res) => {
 
 // --- Attendance ---
 app.post('/api/attendance/start', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const active = db.attendance.find((a) => a.userId === user.id && a.status === 'active');
@@ -593,8 +638,8 @@ app.post('/api/attendance/start', (req, res) => {
 });
 
 app.post('/api/attendance/end', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const active = db.attendance.find((a) => a.userId === user.id && a.status === 'active');
@@ -616,8 +661,8 @@ app.post('/api/attendance/end', (req, res) => {
 });
 
 app.get('/api/attendance/active', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const active = db.attendance.find((a) => a.userId === user.id && a.status === 'active');
@@ -626,8 +671,8 @@ app.get('/api/attendance/active', (req, res) => {
 
 // --- Member Services ---
 app.post('/api/services', upload.single('media'), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { memberName, memberDiscordId, description } = req.body;
   if (!memberName || !memberDiscordId || !description || !req.file) {
@@ -656,8 +701,8 @@ app.post('/api/services', upload.single('media'), (req, res) => {
 });
 
 app.get('/api/services', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const services = ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)
@@ -669,8 +714,8 @@ app.get('/api/services', (req, res) => {
 
 // --- Admin Requests ---
 app.post('/api/requests', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { type, title, details } = req.body;
   if (!type || !title || !details) {
@@ -698,8 +743,8 @@ app.post('/api/requests', (req, res) => {
 });
 
 app.get('/api/requests', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const requests = ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)
@@ -710,8 +755,8 @@ app.get('/api/requests', (req, res) => {
 });
 
 app.put('/api/requests/:id', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'غير مسموح لك بتعديل الطلبات' });
@@ -735,8 +780,8 @@ app.put('/api/requests/:id', (req, res) => {
 
 // --- Admin Management Reports ---
 app.post('/api/reports', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'هذا القسم مخصص لإدارة الإدارة فقط' });
@@ -767,8 +812,8 @@ app.post('/api/reports', (req, res) => {
 });
 
 app.get('/api/reports', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const reports = ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)
@@ -780,8 +825,8 @@ app.get('/api/reports', (req, res) => {
 
 // --- Points System ---
 app.post('/api/points', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'صلاحيات رصد النقاط محصورة للإدارة العليا وإدارة الإدارة' });
@@ -823,8 +868,8 @@ app.post('/api/points', (req, res) => {
 });
 
 app.get('/api/points', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const points = ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole)
@@ -836,8 +881,8 @@ app.get('/api/points', (req, res) => {
 
 // --- Oversight Department & TX System ---
 app.post('/api/oversight/reports', upload.array('photos', 10), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_ALL_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'هذا القسم مخصص لقسم الرقابة والإدارة العليا فقط' });
@@ -899,8 +944,8 @@ app.post('/api/oversight/reports', upload.array('photos', 10), (req, res) => {
 });
 
 app.get('/api/oversight/reports', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_ALL_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'غير مسموح بالاطلاع على التقارير الرقابية' });
@@ -915,8 +960,8 @@ app.get('/api/oversight/reports', (req, res) => {
 });
 
 app.post('/api/oversight/assign', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_LEAD_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'صلاحية تعيين رقابي مخصصة لقيادة الرقابة فقط' });
@@ -967,8 +1012,8 @@ app.post('/api/oversight/assign', (req, res) => {
 });
 
 app.post('/api/oversight/disciplinary', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_LEAD_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'صلاحية تسجيل الإنذار أو الفصل مخصصة لقيادة الرقابة فقط' });
@@ -1004,8 +1049,8 @@ app.post('/api/oversight/disciplinary', (req, res) => {
 });
 
 app.post('/api/tx-requests', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_ALL_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'رفع طلبات TX مخصص للمخولين في الرقابة والإدارة العليا' });
@@ -1037,8 +1082,8 @@ app.post('/api/tx-requests', (req, res) => {
 });
 
 app.get('/api/tx-requests', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const txRequests = OVERSIGHT_LEAD_ROLES.includes(user.primaryRole)
@@ -1049,8 +1094,8 @@ app.get('/api/tx-requests', (req, res) => {
 });
 
 app.post('/api/tx-requests/:id/approve', upload.single('proof'), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!OVERSIGHT_LEAD_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'اعتماد طلبات TX مخصص لقيادة الرقابة والإدارة العليا فقط' });
@@ -1092,8 +1137,8 @@ app.post('/api/tx-requests/:id/approve', upload.single('proof'), (req, res) => {
 
 // --- Specialized Departments ---
 app.post('/api/interviews', upload.single('media'), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { candidateName, candidateDiscordId, result, details } = req.body;
   if (!candidateName || !candidateDiscordId || !result || !details || !req.file) {
@@ -1122,8 +1167,8 @@ app.post('/api/interviews', upload.single('media'), (req, res) => {
 });
 
 app.get('/api/interviews', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   const interviews = INTERVIEW_ROLES.includes(user.primaryRole)
     ? db.interviews
@@ -1132,8 +1177,8 @@ app.get('/api/interviews', (req, res) => {
 });
 
 app.post('/api/bans', upload.single('proof'), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { personName, personDiscordId, reason, details } = req.body;
   if (!personName || !personDiscordId || !reason || !details || !req.file) {
@@ -1162,8 +1207,8 @@ app.post('/api/bans', upload.single('proof'), (req, res) => {
 });
 
 app.get('/api/bans', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   const bans = BAN_ROLES.includes(user.primaryRole)
     ? db.bans
@@ -1178,8 +1223,8 @@ app.post(
     { name: 'video', maxCount: 1 },
   ]),
   (req, res) => {
-    const user = getAuthenticatedUser(req);
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
+    const user = getAuthenticatedUser(req, res);
+    if (!user) return;
 
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const { personName, personDiscordId, reason, details } = req.body;
@@ -1213,8 +1258,8 @@ app.post(
 );
 
 app.get('/api/transfers', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   const transfers = TRANSFER_ROLES.includes(user.primaryRole)
     ? db.transfers
@@ -1223,8 +1268,8 @@ app.get('/api/transfers', (req, res) => {
 });
 
 app.post('/api/compensations', upload.single('proof'), (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { personName, personDiscordId, amount, reason } = req.body;
   if (!personName || !personDiscordId || !amount || !reason || !req.file) {
@@ -1253,8 +1298,8 @@ app.post('/api/compensations', upload.single('proof'), (req, res) => {
 });
 
 app.get('/api/compensations', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   const compensations = COMPENSATION_ROLES.includes(user.primaryRole)
     ? db.compensations
@@ -1263,8 +1308,8 @@ app.get('/api/compensations', (req, res) => {
 });
 
 app.post('/api/creators', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const { creatorName, age, discordUsername, discordId, accountName, platform, followers, accountLink } = req.body;
   if (!creatorName || !age || !discordUsername || !discordId || !accountName || !platform || !followers || !accountLink) {
@@ -1296,8 +1341,8 @@ app.post('/api/creators', (req, res) => {
 });
 
 app.get('/api/creators', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   const creators = CREATORS_MANAGER_ROLES.includes(user.primaryRole)
     ? db.creators
@@ -1306,8 +1351,8 @@ app.get('/api/creators', (req, res) => {
 });
 
 app.put('/api/creators/:id/status', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!CREATORS_MANAGER_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'غير مسموح لك بتعديل حالة صناع المحتوى' });
@@ -1331,8 +1376,8 @@ app.put('/api/creators/:id/status', (req, res) => {
 
 // --- Logs ---
 app.get('/api/logs', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   if (!UPPER_ROLES.includes(user.primaryRole)) {
     return res.status(403).json({ error: 'سجل اللوقات الشامل مخصص للإدارة العليا فقط' });
@@ -1344,8 +1389,8 @@ app.get('/api/logs', (req, res) => {
 
 // --- Leaderboard ---
 app.get('/api/leaderboard', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
 
   const db = getDB();
   const statsMap: Record<
@@ -1364,10 +1409,12 @@ app.get('/api/leaderboard', (req, res) => {
 
   for (const uid in db.users) {
     const u = db.users[uid];
+    const roleName = resolveAdminRole(u.roles || []);
+    if (!roleName) continue;
     statsMap[uid] = {
       userId: uid,
       username: u.username,
-      role: u.primaryRole,
+      role: roleName,
       avatar: u.avatar,
       points: 0,
       totalHours: 0,
@@ -1377,79 +1424,29 @@ app.get('/api/leaderboard', (req, res) => {
   }
 
   for (const p of db.points) {
-    if (!statsMap[p.targetUserId]) {
-      statsMap[p.targetUserId] = {
-        userId: p.targetUserId,
-        username: p.targetUsername,
-        role: 'عضو إداري',
-        points: 0,
-        totalHours: 0,
-        reportsCount: 0,
-        servicesCount: 0,
-      };
-    }
+    if (!statsMap[p.targetUserId]) continue;
     statsMap[p.targetUserId].points += p.points;
   }
 
   for (const a of db.attendance) {
     if (a.status === 'completed' && a.durationMinutes) {
-      if (!statsMap[a.userId]) {
-        statsMap[a.userId] = {
-          userId: a.userId,
-          username: a.username,
-          role: a.role,
-          points: 0,
-          totalHours: 0,
-          reportsCount: 0,
-          servicesCount: 0,
-        };
-      }
+      if (!statsMap[a.userId]) continue;
       statsMap[a.userId].totalHours += Math.round((a.durationMinutes / 60) * 10) / 10;
     }
   }
 
   for (const s of db.services) {
-    if (!statsMap[s.userId]) {
-      statsMap[s.userId] = {
-        userId: s.userId,
-        username: s.username,
-        role: s.role,
-        points: 0,
-        totalHours: 0,
-        reportsCount: 0,
-        servicesCount: 0,
-      };
-    }
+    if (!statsMap[s.userId]) continue;
     statsMap[s.userId].servicesCount += 1;
   }
 
   for (const r of db.reports) {
-    if (!statsMap[r.userId]) {
-      statsMap[r.userId] = {
-        userId: r.userId,
-        username: r.username,
-        role: r.role,
-        points: 0,
-        totalHours: 0,
-        reportsCount: 0,
-        servicesCount: 0,
-      };
-    }
+    if (!statsMap[r.userId]) continue;
     statsMap[r.userId].reportsCount += 1;
   }
 
   for (const ov of db.oversightReports) {
-    if (!statsMap[ov.userId]) {
-      statsMap[ov.userId] = {
-        userId: ov.userId,
-        username: ov.username,
-        role: ov.role,
-        points: 0,
-        totalHours: 0,
-        reportsCount: 0,
-        servicesCount: 0,
-      };
-    }
+    if (!statsMap[ov.userId]) continue;
     statsMap[ov.userId].reportsCount += 1;
   }
 
@@ -1465,8 +1462,8 @@ app.get('/api/leaderboard', (req, res) => {
 
 // --- Personal Profile ---
 app.get('/api/users/:id/profile', (req, res) => {
-  const currentUser = getAuthenticatedUser(req);
-  if (!currentUser) return res.status(401).json({ error: 'Unauthorized' });
+  const currentUser = getAuthenticatedUser(req, res);
+  if (!currentUser) return;
 
   const targetId = req.params.id;
   if (targetId !== currentUser.id && !UPPER_ROLES.includes(currentUser.primaryRole)) {
@@ -1512,11 +1509,12 @@ app.get('/api/users/:id/profile', (req, res) => {
 });
 
 app.get('/api/users', (req, res) => {
-  const user = getAuthenticatedUser(req);
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  const user = getAuthenticatedUser(req, res);
+  if (!user) return;
   const db = getDB();
   if (ADMIN_MANAGEMENT_ROLES.includes(user.primaryRole) || OVERSIGHT_LEAD_ROLES.includes(user.primaryRole)) {
-    return res.json({ users: Object.values(db.users) });
+    const adminUsers = Object.values(db.users).filter((u) => Boolean(resolveAdminRole(u.roles || [])));
+    return res.json({ users: adminUsers });
   }
   const selfUser = db.users[user.id] || user;
   res.json({ users: [selfUser] });
