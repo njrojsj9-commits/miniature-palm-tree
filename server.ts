@@ -60,7 +60,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 200 * 1024 * 1024 }, // يدعم رفع ملفات الفيديو حتى 6 دقائق
+  limits: { fileSize: 200 * 1024 * 1024 },
 });
 
 // JSON Database file path
@@ -315,7 +315,6 @@ const TRANSFER_ROLES = ['مسوؤل النقل | RM', 'قسم النقل | RM', 
 const COMPENSATION_ROLES = ['مسؤول التعويض | RM', 'التعويض | RM', ...UPPER_ROLES];
 const CREATORS_MANAGER_ROLES = ['مسؤول صانع المحتوى | RM', 'نائب مسؤول صانع المحتوى', ...UPPER_ROLES];
 
-// Role ID mapping
 const ROLE_MAPPING: Record<string, string> = {
   '1532855006393405592': 'Owner',
   '1556264729817915422': 'R | Co Owner',
@@ -422,10 +421,9 @@ function getAuthenticatedUser(req: express.Request): UserData | null {
   return latestUser;
 }
 
-// Discord Auth endpoints
-const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1577291369234300959';
-const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || 'U9Ep75G27_W-ib7FzC8w3K-20vrQxOF1';
-const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || 'MTU3NzI5MTM2OTIzNDMwMDk1OQ.G4X9xF.AM74SH5EQIXyYBPS6skmhWbZJafo72h7D5UVic';
+const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1577543612458213467';
+const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || '';
+const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN || '';
 const GUILD_ID = process.env.DISCORD_GUILD_ID_MAIN || process.env.DISCORD_GUILD_ID || '1504831535763951777';
 const GUILD_ID_SECOND = process.env.DISCORD_GUILD_ID_SECOND || '';
 
@@ -540,7 +538,6 @@ app.get('/api/auth/discord/callback', async (req, res) => {
   }
 });
 
-// Demo login for testing convenience
 app.post('/api/auth/demo-login', (req, res) => {
   const { roleKey, username, discordId } = req.body;
   const roleName = ROLE_MAPPING[roleKey] || roleKey || 'Owner';
@@ -1108,7 +1105,6 @@ app.post('/api/tx-requests/:id/approve', upload.single('proof'), (req, res) => {
 });
 
 // --- Specialized Departments ---
-// 1. Interviews
 app.post('/api/interviews', upload.single('media'), (req, res) => {
   const user = getAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -1149,7 +1145,6 @@ app.get('/api/interviews', (req, res) => {
   res.json({ interviews });
 });
 
-// 2. Ban Team
 app.post('/api/bans', upload.single('proof'), (req, res) => {
   const user = getAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -1190,7 +1185,6 @@ app.get('/api/bans', (req, res) => {
   res.json({ bans });
 });
 
-// 3. Transfer Department
 app.post(
   '/api/transfers',
   upload.fields([
@@ -1242,7 +1236,6 @@ app.get('/api/transfers', (req, res) => {
   res.json({ transfers });
 });
 
-// 4. Compensation Department
 app.post('/api/compensations', upload.single('proof'), (req, res) => {
   const user = getAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -1283,7 +1276,6 @@ app.get('/api/compensations', (req, res) => {
   res.json({ compensations });
 });
 
-// 5. Content Creators Department
 app.post('/api/creators', (req, res) => {
   const user = getAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
@@ -1485,7 +1477,7 @@ app.get('/api/leaderboard', (req, res) => {
   res.json({ leaderboard });
 });
 
-// --- Personal Profile (Strict Account Isolation) ---
+// --- Personal Profile ---
 app.get('/api/users/:id/profile', (req, res) => {
   const currentUser = getAuthenticatedUser(req);
   if (!currentUser) return res.status(401).json({ error: 'Unauthorized' });
@@ -1545,12 +1537,25 @@ app.get('/api/users', (req, res) => {
 });
 
 async function startServer() {
-  const vite = await createViteServer({
-    server: { middlewareMode: true, hmr: false },
-    appType: 'spa',
-  });
+  const distDir = path.join(__dirname, 'dist');
+  const indexHtml = path.join(distDir, 'index.html');
 
-  app.use(vite.middlewares);
+  if (process.env.NODE_ENV === 'production' && fs.existsSync(indexHtml)) {
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(indexHtml);
+    });
+  } else {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        allowedHosts: ['asda-2gh9.onrender.com', '.onrender.com'],
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`Respect Master server running on http://localhost:${PORT}`);
