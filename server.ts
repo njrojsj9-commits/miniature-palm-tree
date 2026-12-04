@@ -21,20 +21,23 @@ app.use(express.urlencoded({ extended: true }));
 
 app.set('trust proxy', 1);
 
-const isProdHttps =
+const isHttps =
   process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.RENDER) ||
   (process.env.APP_URL ? process.env.APP_URL.startsWith('https://') : false);
 
 app.use(
   session({
+    name: 'rm.sid',
     secret: process.env.SESSION_SECRET || 'respect-master-secret-key-2026',
     resave: false,
     saveUninitialized: false,
     proxy: true,
     cookie: {
       httpOnly: true,
-      secure: isProdHttps ? 'auto' : false,
+      secure: isHttps,
       sameSite: 'lax',
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000,
     },
   })
@@ -428,11 +431,11 @@ const GUILD_ID = process.env.DISCORD_GUILD_ID_MAIN || process.env.DISCORD_GUILD_
 const GUILD_ID_SECOND = process.env.DISCORD_GUILD_ID_SECOND || '';
 
 const getRedirectUri = (req: express.Request) => {
-  if (process.env.DISCORD_REDIRECT_URI) {
-    return process.env.DISCORD_REDIRECT_URI;
+  if (process.env.DISCORD_REDIRECT_URI && process.env.DISCORD_REDIRECT_URI.trim()) {
+    return process.env.DISCORD_REDIRECT_URI.trim();
   }
-  if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
-    return `${process.env.APP_URL.replace(/\/$/, '')}/api/auth/discord/callback`;
+  if (process.env.APP_URL && process.env.APP_URL.trim() && process.env.APP_URL !== 'MY_APP_URL') {
+    return `${process.env.APP_URL.trim().replace(/\/$/, '')}/api/auth/discord/callback`;
   }
   const host = req.headers['x-forwarded-host'] || req.get('host');
   const protoHeader = req.headers['x-forwarded-proto'];
@@ -443,17 +446,19 @@ const getRedirectUri = (req: express.Request) => {
     : req.secure
       ? 'https'
       : 'http';
-  const cleanProto = String(proto).includes('https') ? 'https' : 'http';
+  const cleanProto = String(proto).includes('https') || Boolean(process.env.RENDER) ? 'https' : 'http';
   return `${cleanProto}://${host}/api/auth/discord/callback`;
 };
 
 app.get('/api/auth/discord', (req, res) => {
   const redirectUri = getRedirectUri(req);
   (req.session as any).oauthRedirectUri = redirectUri;
-  const discordAuthUrl = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(
-    redirectUri
-  )}&response_type=code&scope=identify%20guilds.members.read`;
-  res.redirect(discordAuthUrl);
+  req.session.save(() => {
+    const discordAuthUrl = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(
+      redirectUri
+    )}&response_type=code&scope=identify%20guilds.members.read`;
+    res.redirect(discordAuthUrl);
+  });
 });
 
 app.get('/api/auth/discord/callback', async (req, res) => {
@@ -531,37 +536,17 @@ app.get('/api/auth/discord/callback', async (req, res) => {
     (req.session as any).user = userData;
     addLog(userData.id, userData.username, userData.primaryRole, 'تسجيل الدخول', 'تم تسجيل الدخول بنجاح عبر ديسكورد');
 
-    res.redirect('/');
+    req.session.save((err) => {
+      if (err) {
+        console.error('Session save error:', err);
+        return res.redirect('/?error=session_error');
+      }
+      res.redirect('/');
+    });
   } catch (err) {
     console.error('Discord auth error:', err);
     res.redirect('/?error=auth_exception');
   }
-});
-
-app.post('/api/auth/demo-login', (req, res) => {
-  const { roleKey, username, discordId } = req.body;
-  const roleName = ROLE_MAPPING[roleKey] || roleKey || 'Owner';
-  const userId = String(discordId || 'demo_' + Math.floor(Math.random() * 1000000));
-  const name = username || 'مشرف تجريبي';
-
-  const db = getDB();
-  const userData: UserData = {
-    id: userId,
-    username: name,
-    global_name: name,
-    avatar: 'https://cdn.discordapp.com/embed/avatars/1.png',
-    roles: roleKey ? [roleKey] : [],
-    primaryRole: roleName,
-    joinedAt: db.users[userId]?.joinedAt || new Date().toISOString(),
-  };
-
-  db.users[userId] = userData;
-  saveDB(db);
-
-  (req.session as any).user = userData;
-  addLog(userId, name, roleName, 'تسجيل الدخول التجريبي', `تم تسجيل الدخول بحساب تجريبي برتبة ${roleName}`);
-
-  res.json({ success: true, user: userData });
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -576,7 +561,8 @@ app.post('/api/auth/logout', (req, res) => {
     addLog(user.id, user.username, user.primaryRole, 'تسجيل الخروج', 'تم تسجيل الخروج من المنصة');
   }
   req.session.destroy(() => {
-    res.clearCookie('connect.sid');
+    res.clearCookie('rm.sid', { path: '/' });
+    res.clearCookie('connect.sid', { path: '/' });
     res.json({ success: true });
   });
 });
