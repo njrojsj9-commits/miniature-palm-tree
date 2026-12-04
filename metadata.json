@@ -1,0 +1,6 @@
+{
+  "name": "ريسبكت ماستر - Respect Master",
+  "description": "منصة ريسبكت ماستر الإدارية الموحدة لإدارة الرتب، الدوام، النقاط، اللوقات والأقسام التخصصية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
